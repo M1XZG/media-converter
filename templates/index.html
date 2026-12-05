@@ -1571,7 +1571,8 @@
                         autocapitalize="none"
                         autocorrect="off"
                         spellcheck="false"
-                        aria-describedby="supported-sites-note url-error"
+                        aria-describedby="supported-sites-note"
+                        aria-invalid="false"
                         autocomplete="off"
                         oninput="handleYoutubeUrlInput()"
                     >
@@ -1595,7 +1596,7 @@
                         </li>
                         {% endfor %}
                     </ul>
-                    <p id="supported-sites-note">Use public video or clip links. Private, members-only and live content may not work. Spotify is audio-only.</p>
+                    <p id="supported-sites-note">Use a public video, audio or post link, not a home page. Private, members-only and live content may not work. Spotify is audio-only.</p>
                 </section>
 
                 <div class="youtube-mode-tabs" role="group" aria-label="Download mode">
@@ -2345,6 +2346,7 @@
             const error = document.getElementById('url-error');
             input.setCustomValidity(message);
             input.setAttribute('aria-invalid', String(Boolean(message)));
+            input.setAttribute('aria-describedby', message ? 'supported-sites-note url-error' : 'supported-sites-note');
             error.textContent = message;
             error.hidden = !message;
         }

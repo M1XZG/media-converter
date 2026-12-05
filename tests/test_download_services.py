@@ -72,6 +72,56 @@ class DownloadServicesTest(unittest.TestCase):
             with self.subTest(domain=domain):
                 self.assertIsNone(media_app._detect_download_service(f"https://{domain}/video"))
 
+    @patch("app.threading.Thread")
+    def test_x_home_pages_are_rejected_before_starting_a_job(self, thread):
+        client = media_app.app.test_client()
+        existing_jobs = set(media_app._youtube_jobs)
+        urls = (
+            "https://x.com/home",
+            "https://x.com/home/?lang=en",
+            "x.com/home#feed",
+            "https://x.com?lang=en",
+            "https://twitter.com/",
+            "https://www.twitter.com/HOME",
+            "https://mobile.twitter.com?lang=en",
+        )
+        for endpoint in ("/media/download", "/youtube/download"):
+            for url in urls:
+                with self.subTest(endpoint=endpoint, url=url):
+                    response = client.post(endpoint, json={"url": url})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(
+                        response.get_json()["error"],
+                        "Paste a link to a specific X/Twitter post containing video or audio, "
+                        "rather than the home page.",
+                    )
+        self.assertEqual(set(media_app._youtube_jobs), existing_jobs)
+        thread.assert_not_called()
+
+    @patch("app._ytdlp_available", return_value=True)
+    @patch("app.threading.Thread", ImmediateThread)
+    @patch("app.subprocess.Popen")
+    def test_x_post_and_other_media_paths_still_start_jobs(self, popen, _available):
+        process = MagicMock()
+        process.stdout = []
+        process.returncode = 1
+        popen.return_value = process
+        client = media_app.app.test_client()
+        urls = (
+            "https://x.com/example/status/123",
+            "https://twitter.com/example/status/123",
+            "https://x.com/home/status/123",
+            "https://x.com/i/broadcasts/123",
+        )
+        for url in urls:
+            with self.subTest(url=url), self.assertLogs("media_converter"):
+                response = client.post("/media/download", json={"url": url})
+                self.assertEqual(response.status_code, 200)
+                job_id = response.get_json()["job_id"]
+                self.addCleanup(media_app._youtube_jobs.pop, job_id, None)
+                self.assertEqual(media_app._youtube_jobs[job_id]["service"], "twitter")
+                self.assertEqual(popen.call_args.args[0][-1], url)
+
     @patch("app._ytdlp_available", return_value=True)
     @patch("app.threading.Thread", ImmediateThread)
     @patch("app.subprocess.Popen")
@@ -185,7 +235,7 @@ class DownloadServicesTest(unittest.TestCase):
                 self.assertEqual(parser.url_attributes["placeholder"], "Paste a video or audio URL")
                 self.assertEqual(
                     set(parser.url_attributes["aria-describedby"].split()),
-                    {"supported-sites-note", "url-error"},
+                    {"supported-sites-note"},
                 )
                 page = response.get_data(as_text=True)
                 self.assertNotIn('<option value="flac">', page)

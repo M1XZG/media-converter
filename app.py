@@ -352,7 +352,7 @@ def _detect_download_service(url: str) -> str | None:
     if not re.match(r"^https?://", cleaned, re.IGNORECASE):
         cleaned = f"https://{cleaned}"
 
-    match = re.match(r"^https?://([^/]+)", cleaned, re.IGNORECASE)
+    match = re.match(r"^https?://([^/?#]+)", cleaned, re.IGNORECASE)
     if not match:
         return None
 
@@ -1250,6 +1250,20 @@ def youtube_download():
     if not service:
         supported = ", ".join(info["label"] for info in SUPPORTED_DOWNLOAD_SERVICES.values() if not info.get("hidden"))
         return jsonify({"error": f"Please provide a supported URL. Supported services: {supported}."}), 400
+
+    if service == "twitter":
+        normalised_url = url if re.match(r"^https?://", url, re.IGNORECASE) else f"https://{url}"
+        try:
+            path = urlsplit(normalised_url).path.rstrip("/").lower()
+        except ValueError:
+            return jsonify({"error": "Invalid URL."}), 400
+        if path in ("", "/home"):
+            return jsonify({
+                "error": (
+                    "Paste a link to a specific X/Twitter post containing video or audio, "
+                    "rather than the home page."
+                )
+            }), 400
 
     service_info = SUPPORTED_DOWNLOAD_SERVICES[service]
     output_folder = service_info["folder"]

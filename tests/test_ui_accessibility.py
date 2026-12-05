@@ -44,6 +44,8 @@ class AccessiblePagesTest(unittest.TestCase):
                     ))
                 if downloader:
                     self.assertIn("required", page.by_id("youtube-url"))
+                    self.assertEqual(page.by_id("youtube-url")["aria-invalid"], "false")
+                    self.assertEqual(page.by_id("youtube-url")["aria-describedby"], "supported-sites-note")
                     self.assertTrue(any(
                         tag == "label" and attrs.get("for") == "youtube-url"
                         for tag, attrs in page.elements
