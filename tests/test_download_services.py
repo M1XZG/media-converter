@@ -77,6 +77,33 @@ class DownloadServicesTest(unittest.TestCase):
 
     @patch("app.DOUYIN_HOST", "douyin")
     @patch("app._ffmpeg_available", return_value=True)
+    @patch("app.threading.Thread")
+    @patch("app.HTTPConnection")
+    def test_douyin_wait_and_bounded_feed_retry_are_reported(self, http, thread, _ffmpeg):
+        client = media_app.app.test_client()
+        started = client.post("/media/download", json={"url": "https://v.douyin.com/a-Bc123_/"}).get_json()
+        job_id = started["job_id"]
+        self.addCleanup(media_app._youtube_jobs.pop, job_id, None)
+        self.assertIn("Opening the Douyin video", started["status_message"])
+        stages = []
+
+        def redirect():
+            stages.append(client.get(f"/media/progress/{job_id}").get_json())
+            return MagicMock(status=409)
+
+        http.return_value.getresponse.side_effect = redirect
+        with self.assertLogs("media_converter", level="WARNING"):
+            thread.call_args.kwargs["target"]()
+        self.assertEqual(len(stages), 2)
+        self.assertIn("elapsed_seconds", stages[0])
+        self.assertIn("Trying again", stages[1]["status_message"])
+        failed = client.get(f"/media/progress/{job_id}").get_json()
+        self.assertEqual(failed["status"], "error")
+        self.assertIn("feed", failed["error"])
+        self.assertNotIn("status_message", failed)
+
+    @patch("app.DOUYIN_HOST", "douyin")
+    @patch("app._ffmpeg_available", return_value=True)
     @patch("app.threading.Thread", ImmediateThread)
     @patch("app.HTTPConnection")
     @patch("app.subprocess.Popen")
@@ -119,7 +146,9 @@ class DownloadServicesTest(unittest.TestCase):
             result = client.post("/media/download", json={"url": cases[0][0]})
             job = media_app._youtube_jobs.pop(result.get_json()["job_id"])
             self.assertEqual(job["status"], "error")
+            self.assertIn("stopped before", job["error"])
             self.assertEqual(popen.call_count, 3)
+            self.assertEqual(http.call_count, 4)
             self.assertFalse(list(Path(folder).glob("*.part")))
 
     @patch("app.DOUYIN_HOST", "")

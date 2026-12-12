@@ -33,7 +33,7 @@ class DouyinHelperTest(unittest.TestCase):
         page = browser.new_context.return_value.new_page.return_value
         page.url = "https://www.douyin.com/jingxuan?modal_id=9876543210987654321"
         page.wait_for_function.return_value.json_value.return_value = []
-        self.assertEqual(self.client.get("/video/1234567890123456789").status_code, 422)
+        self.assertEqual(self.client.get("/video/1234567890123456789").status_code, 409)
         browser.close.assert_called_once()
 
     @patch("douyin.server.sync_playwright")

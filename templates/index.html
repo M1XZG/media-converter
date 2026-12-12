@@ -2221,9 +2221,28 @@
 
         function updateProgressBar(id, percent) {
             const fill = document.getElementById(id);
+            fill.classList.toggle('indeterminate', percent === null);
+            if (percent === null) {
+                fill.style.removeProperty('width');
+                fill.parentElement.removeAttribute('aria-valuenow');
+                return;
+            }
             const value = Math.max(0, Math.min(100, Number(percent) || 0));
             fill.style.width = value + '%';
             fill.parentElement.setAttribute('aria-valuenow', String(value));
+        }
+
+        function showDownloadProgress(data) {
+            const message = data.status_message;
+            const text = document.getElementById('youtube-progress-text');
+            const pct = data.percent || 0;
+            updateProgressBar('youtube-progress-fill', message ? null : pct);
+            if (message && text.textContent !== message) announceStatus(message);
+            text.textContent = message || `Downloading... ${pct}%`;
+            document.getElementById('youtube-download-btn').textContent = message ? 'Working...' : 'Downloading...';
+            const elapsed = message && data.elapsed_seconds;
+            document.getElementById('youtube-eta').textContent = elapsed
+                ? `Elapsed: ${elapsed}s` : (data.eta ? `ETA: ${data.eta}` : '');
         }
 
         function startYoutubeDownload() {
@@ -2274,7 +2293,7 @@
             .then(({ status, data }) => {
                 if (status === 200 && data.status === 'started') {
                     youtubeJobId = data.job_id;
-                    btn.textContent = 'Downloading...';
+                    showDownloadProgress(data);
                     startYoutubePolling(youtubeJobId);
                 } else {
                     document.getElementById('youtube-progress').classList.remove('visible');
@@ -2399,10 +2418,9 @@
                 fetch(`/media/progress/${jobId}`)
                     .then(r => r.json())
                     .then(data => {
+                        if (youtubeJobId !== jobId) return;
                         if (data.status === 'downloading') {
-                            const pct = data.percent || 0;
-                            updateProgressBar('youtube-progress-fill', pct);
-                            document.getElementById('youtube-progress-text').textContent = `Downloading... ${pct}%`;
+                            showDownloadProgress(data);
                             if (data.downloaded_size && data.total_size) {
                                 document.getElementById('youtube-downloaded').textContent = `Downloaded: ${data.downloaded_size} / ${data.total_size}`;
                             } else if (data.downloaded_size) {
@@ -2411,12 +2429,12 @@
                                 document.getElementById('youtube-downloaded').textContent = '';
                             }
                             document.getElementById('youtube-speed').textContent = data.speed ? `Speed: ${data.speed}` : '';
-                            document.getElementById('youtube-eta').textContent = data.eta ? `ETA: ${data.eta}` : '';
                             return;
                         }
 
                         clearInterval(youtubePollInterval);
                         youtubePollInterval = null;
+                        youtubeJobId = null;
                         document.getElementById('youtube-progress').classList.remove('visible');
 
                         if (data.status === 'complete') {
