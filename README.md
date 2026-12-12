@@ -8,6 +8,7 @@ A self-hosted web application for converting video files between formats and ext
 
 - [Features](#features)
 - [Quick Start](#quick-start)
+- [Supported download sites](#supported-download-sites)
 - [Installing FFmpeg](#installing-ffmpeg)
 - [GPU Acceleration](#gpu-acceleration)
 - [Configuration](#configuration)
@@ -145,20 +146,32 @@ Media Library page: **http://localhost:5000/files**
 
 ## Supported download sites
 
-YouTube, Instagram, TikTok, X/Twitter, Reddit, Facebook, Twitch, Vimeo,
-Bluesky, Dailymotion, Pinterest and Streamable support video and audio
-downloads. Spotify links are audio-only.
-Audio downloads can be saved as MP3 or AAC. There is no FLAC download option
-because these sites only serve compressed audio (Spotify tracks are fetched
-from YouTube), so a lossless file would be larger without sounding better.
+Paste a link to a single public post or recording, not a profile or home page.
+Choose **Video** to save an MP4 or **Audio** to extract MP3 or AAC. Spotify
+supports audio only. Only download media you own or have permission to save.
 
-Use individual public video, post, clip or recorded-stream links. Private,
-members-only, region-restricted and live content may not work. Site support
-depends on yt-dlp and can change when platforms update. Only download content
-you own or have permission to save.
+| Site | Accepted domains and common share links | What to paste |
+|---|---|---|
+| YouTube | `youtube.com`, `youtu.be` | Video or Short |
+| Instagram | `instagram.com` | Reel or video post |
+| TikTok | `tiktok.com`, `vt.tiktok.com`, `vm.tiktok.com` | Video or share link |
+| [Douyin](#douyin) | `www.douyin.com`, `v.douyin.com`, `www.iesdouyin.com` | Public video or share link with the browser helper enabled |
+| X/Twitter | `x.com`, `twitter.com` | Post containing media |
+| Reddit | `reddit.com`, `redd.it`, `v.redd.it` | Video post or direct Reddit video |
+| Facebook | `facebook.com`, `fb.watch` | Video or Reel |
+| Twitch | `twitch.tv`, `clips.twitch.tv` | Clip or recorded stream |
+| Vimeo | `vimeo.com`, `player.vimeo.com` | Video or player link |
+| Bluesky | `bsky.app` | Video post |
+| Dailymotion | `dailymotion.com`, `dai.ly` | Video or share link |
+| Pinterest | `pinterest.com`, `pinterest.co.uk`, `pin.it` | Video Pin |
+| Streamable | `streamable.com` | Video |
+| PornHub | `pornhub.com` | Public video (not shown in the site list on the download page) |
+| Spotify | `open.spotify.com`, `spotify.com` | Track (audio only, matched on YouTube by spotDL) |
 
-The page lists supported sites below the URL field, with the same list shown
-on full and downloader-only instances.
+Private, members-only, region-restricted and live content may not work.
+Download support can change when sites update their players. FLAC is only
+available for local file conversion because converting a compressed audio
+stream to FLAC cannot restore the lost detail.
 
 ### Douyin
 
@@ -170,7 +183,7 @@ height. MP3 and AAC extraction are also available.
 Compose starts a separate, non-root browser service on the project network.
 It has no published port or shared files. It opens a fresh, signed-out browser
 for each post and rejects recommendations, login-only posts and unsupported
-links. Only use it for media you have permission to save.
+links.
 
 Use Docker Compose 2.20.0 or later for `include`. For a non-Compose installation,
 the Douyin tile is hidden unless `DOUYIN_HOST` points to the private helper
