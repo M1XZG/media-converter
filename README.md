@@ -160,6 +160,22 @@ you own or have permission to save.
 The page lists supported sites below the URL field, with the same list shown
 on full and downloader-only instances.
 
+### Douyin
+
+Both Docker Compose configurations include Douyin for public video posts.
+Paste a `v.douyin.com` share link or a `www.douyin.com/video/…` link.
+Best keeps the video served by the public player. Lower presets cap its
+height. MP3 and AAC extraction are also available.
+
+Compose starts a separate, non-root browser service on the project network.
+It has no published port or shared files. It opens a fresh, signed-out browser
+for each post and rejects recommendations, login-only posts and unsupported
+links. Only use it for media you have permission to save.
+
+Use Docker Compose 2.20.0 or later for `include`. For a non-Compose installation,
+the Douyin tile is hidden unless `DOUYIN_HOST` points to the private helper
+on port 8080. Do not expose that port publicly.
+
 ### Screenshots
 
 The downloader has a labelled URL field with inline validation. Uploads work
@@ -184,7 +200,7 @@ Captured on 26 November 2026. Converter and library examples use sample data.
 
 FFmpeg must be installed and available on your system PATH (not required for Docker — it's included in the image).
 yt-dlp and its EJS challenge-solver package are installed automatically via
-pip from requirements and are used for all supported sites except Spotify.
+pip from requirements and are used for all supported sites except Spotify and Douyin.
 The minimum yt-dlp release is 2026.11.23, which requires Python 3.11 or newer.
 The Docker image also installs Deno, yt-dlp's recommended
 JavaScript runtime, so YouTube signatures and challenges can be solved
@@ -395,6 +411,7 @@ media-converter/
     ├── youtube/         # Persistent YouTube downloads (not auto-cleaned)
     ├── instagram/       # Persistent Instagram downloads (not auto-cleaned)
     ├── tiktok/          # Persistent TikTok downloads (not auto-cleaned)
+    ├── douyin/          # Douyin videos and extracted audio
     ├── twitter/         # Persistent X/Twitter downloads (not auto-cleaned)
     └── spotify/         # Persistent Spotify downloads (not auto-cleaned)
 ```

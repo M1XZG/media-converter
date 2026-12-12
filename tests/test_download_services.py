@@ -1,5 +1,8 @@
 import unittest
+from email.message import Message
 from html.parser import HTMLParser
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 from yt_dlp import YoutubeDL
@@ -61,6 +64,73 @@ class ImmediateThread:
 
 
 class DownloadServicesTest(unittest.TestCase):
+    @patch("app.DOUYIN_HOST", "douyin")
+    @patch("app._ffmpeg_available", return_value=True)
+    @patch("app.threading.Thread")
+    def test_douyin_only_accepts_video_and_share_paths(self, thread, _ffmpeg):
+        client = media_app.app.test_client()
+        for url in ("https://douyin.com/", "v.douyin.com/bad/path", "https://x.douyin.com/video/123",
+                    "https://v.douyin.com.fake.example/code/", "https://douyin.com/user/123"):
+            with self.subTest(url=url):
+                self.assertEqual(client.post("/media/download", json={"url": url}).status_code, 400)
+        thread.assert_not_called()
+
+    @patch("app.DOUYIN_HOST", "douyin")
+    @patch("app._ffmpeg_available", return_value=True)
+    @patch("app.threading.Thread", ImmediateThread)
+    @patch("app.HTTPConnection")
+    @patch("app.subprocess.Popen")
+    def test_douyin_jobs_send_only_the_code_and_clean_up(self, popen, http, _ffmpeg):
+        client = media_app.app.test_client()
+        response = http.return_value.getresponse.return_value
+        response.status = 200
+        response.headers = Message()
+        response.headers["Content-Type"] = "video/mp4"
+        data = b"\x00\x00\x00\x18ftypmp42"
+        response.length = len(data)
+
+        def convert(cmd, **kwargs):
+            self.assertEqual(Path(cmd[cmd.index("-i") + 1]).read_bytes(), data)
+            Path(cmd[-1]).write_bytes(b"output")
+            return MagicMock(stdout=[], returncode=0)
+
+        popen.side_effect = convert
+        post_id = "1234567890123456789"
+        cases = (
+            ("https://v.douyin.com/a-Bc123_/?tracking=discard", "/share/a-Bc123_", "video", "mp4"),
+            (f"www.douyin.com/video/{post_id}", f"/video/{post_id}", "audio", "mp3"),
+            (f"https://www.iesdouyin.com/share/video/{post_id}/", f"/video/{post_id}", "audio", "aac"),
+        )
+        with TemporaryDirectory() as folder, patch.dict(
+            media_app.SUPPORTED_DOWNLOAD_SERVICES["douyin"], folder=Path(folder)
+        ):
+            for url, path, mode, ext in cases:
+                with self.subTest(url=url), self.assertLogs("media_converter"):
+                    response.read.side_effect = [data, b""]
+                    result = client.post("/media/download", json={
+                        "url": url, "mode": mode, "audio_format": ext,
+                    })
+                    job = media_app._youtube_jobs.pop(result.get_json()["job_id"])
+                    http.return_value.request.assert_called_with("GET", path)
+                    self.assertEqual(job["status"], "complete")
+                    self.assertEqual(job["service"], "douyin")
+                    self.assertTrue(job["output_name"].endswith("." + ext))
+            response.read.side_effect = [data[:-1], b""]
+            result = client.post("/media/download", json={"url": cases[0][0]})
+            job = media_app._youtube_jobs.pop(result.get_json()["job_id"])
+            self.assertEqual(job["status"], "error")
+            self.assertEqual(popen.call_count, 3)
+            self.assertFalse(list(Path(folder).glob("*.part")))
+
+    @patch("app.DOUYIN_HOST", "")
+    @patch("app._detect_gpu_encoder", return_value={})
+    def test_douyin_hidden_without_helper(self, _gpu):
+        client = media_app.app.test_client()
+        self.assertNotIn('data-site="douyin"', client.get("/").get_data(as_text=True))
+        self.assertEqual(client.post("/media/download", json={
+            "url": "https://v.douyin.com/example/",
+        }).status_code, 503)
+
     def test_new_sites_and_share_links_are_recognised(self):
         for service, urls in NEW_SITE_URLS.items():
             for url in urls:
@@ -203,6 +273,7 @@ class DownloadServicesTest(unittest.TestCase):
                     finally:
                         media_app._youtube_jobs.pop(job_id, None)
 
+    @patch("app.DOUYIN_HOST", "douyin")
     @patch("app._detect_gpu_encoder", return_value={})
     def test_supported_sites_panel_in_full_and_downloader_only_modes(self, _gpu):
         client = media_app.app.test_client()
@@ -215,7 +286,7 @@ class DownloadServicesTest(unittest.TestCase):
                 parser.feed(response.get_data(as_text=True))
                 self.assertEqual(
                     parser.sites,
-                    ["YouTube", "Instagram", "TikTok", "X/Twitter", "Reddit", "Facebook",
+                    ["YouTube", "Instagram", "TikTok", "Douyin", "X/Twitter", "Reddit", "Facebook",
                      "Twitch", "Vimeo", "Bluesky", "Dailymotion", "Pinterest", "Streamable", "Spotify"],
                 )
                 self.assertNotIn("PornHub", parser.sites)

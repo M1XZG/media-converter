@@ -16,6 +16,7 @@ import logging
 from collections import deque
 from datetime import datetime, timedelta
 from functools import wraps
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -64,6 +65,7 @@ def _env_bool(name: str, default: bool = True) -> bool:
 # run heavyweight video conversions on the server.
 ENABLE_CONVERTER = _env_bool("ENABLE_CONVERTER", True)
 ENABLE_DOWNLOADER = _env_bool("ENABLE_DOWNLOADER", True)
+DOUYIN_HOST = os.environ.get("DOUYIN_HOST", "").strip()
 
 # Guard against a misconfiguration that would leave the app doing nothing:
 # if both are disabled, fall back to full functionality.
@@ -211,6 +213,13 @@ SUPPORTED_DOWNLOAD_SERVICES = {
         "folder": TIKTOK_DOWNLOADS_FOLDER,
         "domains": ("tiktok.com", "vt.tiktok.com", "vm.tiktok.com"),
     },
+    "douyin": {
+        "label": "Douyin",
+        "icon": "douyin",
+        "logo_color": "EE1D52",
+        "folder": DOWNLOADS_FOLDER / "douyin",
+        "domains": ("douyin.com", "iesdouyin.com"),
+    },
     "twitter": {
         "label": "X/Twitter",
         "icon": "x",
@@ -335,6 +344,51 @@ def _ytdlp_available() -> bool:
 def _spotdl_available() -> bool:
     """Check if spotdl is accessible on the system PATH."""
     return shutil.which("spotdl") is not None
+
+
+def _visible_download_services():
+    return [
+        info for key, info in SUPPORTED_DOWNLOAD_SERVICES.items()
+        if not info.get("hidden") and (key != "douyin" or DOUYIN_HOST)
+    ]
+
+
+def _douyin_path(url: str) -> str | None:
+    # Keep tracking parameters and arbitrary URLs out of the browser container.
+    link = re.split(r"[?#]", url, maxsplit=1)[0]
+    match = re.fullmatch(r"(?:https?://)?v\.douyin\.com/([a-zA-Z0-9_-]{3,64})/?", link, re.I)
+    if match:
+        return "/share/" + match[1]
+    match = re.fullmatch(
+        r"(?:https?://)?(?:www\.)?(?:douyin\.com/video|iesdouyin\.com/share/video)/([0-9]{15,22})/?",
+        link, re.I,
+    )
+    return "/video/" + match[1] if match else None
+
+
+def _fetch_douyin(path, destination, job):
+    conn = HTTPConnection(DOUYIN_HOST, 8080, timeout=120)
+    try:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        size = response.length
+        if response.status != 200 or response.headers.get_content_type() != "video/mp4" or not size:
+            raise ValueError("No public MP4")
+        job["total_size"] = _human_size(size)
+        with destination.open("xb") as output:
+            while job["status"] != "aborted":
+                chunk = response.read(128 * 1024)
+                if not chunk:
+                    if output.tell() != size:
+                        raise ValueError("Incomplete MP4")
+                    break
+                if not output.tell() and chunk[4:8] != b"ftyp":
+                    raise ValueError("Invalid MP4")
+                output.write(chunk)
+                job["downloaded_size"] = _human_size(output.tell())
+                job["percent"] = min(95, int(output.tell() * 95 / size))
+    finally:
+        conn.close()
 
 
 def _is_supported_youtube_url(url: str) -> bool:
@@ -671,11 +725,7 @@ def index():
         ffmpeg_ok=_ffmpeg_available(),
         ytdlp_ok=_ytdlp_available(),
         youtube_quality_options=YOUTUBE_QUALITY_OPTIONS,
-        supported_download_services=[
-            info
-            for info in SUPPORTED_DOWNLOAD_SERVICES.values()
-            if not info.get("hidden")
-        ],
+        supported_download_services=_visible_download_services(),
         gpu_info=gpu,
         enable_converter=ENABLE_CONVERTER,
         enable_downloader=ENABLE_DOWNLOADER,
@@ -1248,7 +1298,7 @@ def youtube_download():
 
     service = _detect_download_service(url)
     if not service:
-        supported = ", ".join(info["label"] for info in SUPPORTED_DOWNLOAD_SERVICES.values() if not info.get("hidden"))
+        supported = ", ".join(info["label"] for info in _visible_download_services())
         return jsonify({"error": f"Please provide a supported URL. Supported services: {supported}."}), 400
 
     if service == "twitter":
@@ -1268,8 +1318,15 @@ def youtube_download():
     service_info = SUPPORTED_DOWNLOAD_SERVICES[service]
     output_folder = service_info["folder"]
     is_spotify = service_info.get("audio_only", False)
+    is_douyin = service == "douyin"
 
-    if is_spotify:
+    if is_douyin:
+        if not DOUYIN_HOST or not _ffmpeg_available():
+            return jsonify({"error": "Douyin is not enabled on this server."}), 503
+        source_path = _douyin_path(url)
+        if not source_path:
+            return jsonify({"error": "Paste a public Douyin video link or v.douyin.com share link."}), 400
+    elif is_spotify:
         if not _spotdl_available():
             return jsonify({"error": "spotdl is not installed or not found on PATH."}), 500
         # Spotify streams are DRM-protected; spotdl matches and fetches the
@@ -1314,7 +1371,7 @@ def youtube_download():
     _youtube_jobs[job_id] = job
     _prune_jobs(_youtube_jobs)
 
-    logged_url = _redact_url_for_log(url)
+    logged_url = source_path if is_douyin else _redact_url_for_log(url)
     logger.info(
         "download_started job_id=%s service=%s mode=%s quality=%s "
         "audio_format=%s url=%s",
@@ -1326,7 +1383,24 @@ def youtube_download():
         logged_url,
     )
 
-    if is_spotify:
+    if is_douyin:
+        source_file = output_folder / f"{job_id}.part"
+        cmd = ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+               "-f", "mov", "-i", str(source_file)]
+        if mode == "audio":
+            cmd.append("-vn")
+            if audio_format == "mp3":
+                cmd.extend(["-c:a", "libmp3lame", "-q:a", "2"])
+            else:
+                cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+        else:
+            cmd.extend(["-map", "0:v:0", "-map", "0:a:0?", "-movflags", "+faststart"])
+            if quality == "best":
+                cmd.extend(["-c", "copy"])
+            else:
+                cmd.extend(["-vf", f"scale=-2:min(ih\\,{quality})", "-c:v", "libx264", "-c:a", "copy"])
+        cmd.append(str(output_folder / f"{job_id}.{download_ext}"))
+    elif is_spotify:
         # spotdl reads Spotify metadata and downloads the matching audio.
         # "{output-ext}" is a spotdl template variable expanded at runtime.
         spotdl_output = str(output_folder / (job_id + ".{output-ext}"))
@@ -1390,10 +1464,21 @@ def youtube_download():
     total_size_re = re.compile(r"of\s+~?\s*([0-9]+(?:\.[0-9]+)?\s*[KMGTPE]?i?B)", re.IGNORECASE)
 
     def _run_download():
-        """Execute the download tool (yt-dlp or spotdl) and parse progress."""
-        tool = "spotdl" if is_spotify else "yt-dlp"
+        """Execute the download tool and parse progress."""
+        tool = "ffmpeg" if is_douyin else "spotdl" if is_spotify else "yt-dlp"
         output_tail: deque[str] = deque(maxlen=DOWNLOAD_LOG_TAIL_LINES)
         try:
+            if is_douyin:
+                try:
+                    _fetch_douyin(source_path, source_file, job)
+                except (OSError, HTTPException, ValueError) as exc:
+                    if job["status"] != "aborted":
+                        job["error"] = "Douyin couldn't load this public video. Check the link or try again later."
+                        job["status"] = "error"
+                        logger.warning("douyin_fetch_failed job_id=%s reason=%s", job_id, type(exc).__name__)
+                    return
+                if job["status"] == "aborted":
+                    return
             logger.info(
                 "download_process_starting job_id=%s tool=%s output_folder=%s",
                 job_id,
@@ -1513,7 +1598,7 @@ def youtube_download():
                 return
 
             artifacts = sorted(
-                [p for p in output_folder.glob(f"{job_id}*") if p.is_file()],
+                [p for p in output_folder.glob(f"{job_id}*") if p.is_file() and not (is_douyin and p == source_file)],
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
@@ -1612,6 +1697,11 @@ def youtube_download():
                 tool,
                 logged_url,
             )
+        finally:
+            if is_douyin:
+                source_file.unlink(missing_ok=True)
+                if job["status"] != "complete":
+                    (output_folder / f"{job_id}.{download_ext}").unlink(missing_ok=True)
 
     thread = threading.Thread(target=_run_download, daemon=True)
     thread.start()
