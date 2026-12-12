@@ -10,6 +10,9 @@
 # Open:   http://localhost:5001
 name: media-downloader
 
+include:
+  - douyin/compose.yml
+
 services:
   media-downloader:
     build: .
@@ -24,6 +27,7 @@ services:
       # Downloader only — no video conversion, no file browser.
       - ENABLE_CONVERTER=false
       - ENABLE_DOWNLOADER=true
+      - DOUYIN_HOST=douyin
       - ENABLE_FILE_MANAGER=false
     volumes:
       # Isolated from the main container's downloads/ folder.

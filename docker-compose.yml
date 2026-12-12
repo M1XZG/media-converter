@@ -1,3 +1,6 @@
+include:
+  - douyin/compose.yml
+
 services:
   media-converter:
     build: .
@@ -24,6 +27,7 @@ services:
       # (If both are set to false the app falls back to full functionality.)
       - ENABLE_CONVERTER=true
       - ENABLE_DOWNLOADER=true
+      - DOUYIN_HOST=douyin
       # File manager — the "Media Library" browser at /files that can list,
       # download, and delete every file on the server. Set to false on a public
       # instance so visitors can't see (or fetch/delete) what others downloaded.
