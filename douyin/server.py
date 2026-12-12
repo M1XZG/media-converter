@@ -2,6 +2,7 @@
 
 import re
 from http.client import HTTPSConnection, HTTPException
+from time import monotonic
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, abort
@@ -50,7 +51,7 @@ def video_id(kind, value):
         conn.close()
 
 
-def read_player(page, target):
+def read_player(page, target, timeout=28000):
     # Ignore the loading animation. Read the URL and media in the same browser tick
     # so that autoplay cannot switch posts between checking the ID and reading src.
     result = page.wait_for_function("""({target, domains}) => {
@@ -63,7 +64,7 @@ def read_player(page, target):
         const urls = [video.currentSrc, ...Array.from(video.querySelectorAll('source'), s => s.src)];
         const sources = urls.filter(url => url && domains.some(d => new URL(url).hostname.endsWith('.' + d)));
         return sources.length ? sources : false;
-    }""", arg={"target": target, "domains": CDNS}, timeout=28000)
+    }""", arg={"target": target, "domains": CDNS}, timeout=timeout)
     return [url for url in dict.fromkeys(result.json_value()) if allowed(url, CDNS)]
 
 
@@ -83,20 +84,27 @@ def player_sources(post_id):
 
             context.route("**/*", restrict)
             page = context.new_page()
-            # First visits can land on the recommendations feed. Never select its video.
-            for _ in range(2):
+            # A first visit can land on the feed twice. Reserve time for the MP4 transfer.
+            deadline = monotonic() + 65
+            for _ in range(3):
+                remaining = int((deadline - monotonic()) * 1000)
+                if remaining <= 0:
+                    break
                 # The player can be ready before all the page scripts have loaded.
-                response = page.goto(target, wait_until="commit", timeout=15000)
+                response = page.goto(target, wait_until="commit", timeout=min(15000, remaining))
                 if not response or not response.ok:
                     break
+                remaining = int((deadline - monotonic()) * 1000)
+                if remaining <= 0:
+                    break
                 try:
-                    urls = read_player(page, target)
+                    urls = read_player(page, target, timeout=min(28000, remaining))
                 except BrowserTimeout:
                     if urlsplit(page.url).path != "/jingxuan":
                         raise
-                    continue
-                if urls or urlsplit(page.url).path != "/jingxuan":
-                    return urls
+                    urls = []
+                if urlsplit(page.url).path != "/jingxuan":
+                    return urls if page.url.split("?", 1)[0] == target else []
             return []
         finally:
             browser.close()

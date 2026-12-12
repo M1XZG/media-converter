@@ -36,6 +36,26 @@ class DouyinHelperTest(unittest.TestCase):
         self.assertEqual(self.client.get("/video/1234567890123456789").status_code, 422)
         browser.close.assert_called_once()
 
+    @patch("douyin.server.sync_playwright")
+    def test_second_feed_redirect_retries_only_the_original_post(self, playwright):
+        browser = playwright.return_value.__enter__.return_value.chromium.launch.return_value
+        page = browser.new_context.return_value.new_page.return_value
+        target = "https://www.douyin.com/video/1234567890123456789"
+        feed = "https://www.douyin.com/jingxuan?modal_id=9876543210987654321"
+        destinations = iter([feed, feed, target])
+
+        def navigate(url, **kwargs):
+            self.assertEqual(url, target)
+            page.url = next(destinations)
+            return MagicMock(ok=True)
+
+        page.goto.side_effect = navigate
+        page.wait_for_function.return_value.json_value.side_effect = [
+            [], [], ["https://v1.zjcdn.com/requested.mp4"],
+        ]
+        self.assertEqual(self.server.player_sources("1234567890123456789"),
+                         ["https://v1.zjcdn.com/requested.mp4"])
+
     def test_untrusted_media_sources_are_not_forwarded(self):
         page = MagicMock()
         page.wait_for_function.return_value.json_value.return_value = [
