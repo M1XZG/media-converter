@@ -156,6 +156,7 @@ supports audio only. Only download media you own or have permission to save.
 | Instagram | `instagram.com` | Reel or video post |
 | TikTok | `tiktok.com`, `vt.tiktok.com`, `vm.tiktok.com` | Video or share link |
 | [Douyin](#douyin) | `www.douyin.com`, `v.douyin.com`, `www.iesdouyin.com` | Public video or share link with the browser helper enabled |
+| [RedNote](#rednote) (Xiaohongshu) | `xhslink.com`, `xiaohongshu.com`, `rednote.com` | Public video post or short share link |
 | X/Twitter | `x.com`, `twitter.com` | Post containing media |
 | Reddit | `reddit.com`, `redd.it`, `v.redd.it` | Video post or direct Reddit video |
 | Facebook | `facebook.com`, `fb.watch` | Video or Reel |
@@ -189,6 +190,19 @@ Use Docker Compose 2.20.0 or later for `include`. For a non-Compose installation
 the Douyin tile is hidden unless `DOUYIN_HOST` points to the private helper
 on port 8080. Do not expose that port publicly.
 
+### RedNote
+
+Copy the link from **Share** in RedNote and paste it as it is. The downloader
+follows `xhslink.com` shortcuts to the matching Xiaohongshu or RedNote post.
+It also accepts `/explore/` and `/discovery/item/` links. Keep the full link:
+removing the share parameters can prevent the video from opening.
+
+Choose **Best** for the MP4 offered by the public share page, a lower video
+quality to limit its height, or **Audio** for MP3 or AAC. Photo-only notes
+and posts that require a login aren't supported. No browser helper is needed.
+
+The RedNote mark is the [Xiaohongshu icon from Simple Icons](https://simpleicons.org/?q=xiaohongshu) (CC0).
+
 ### Screenshots
 
 The downloader has a labelled URL field with inline validation. Uploads work
@@ -213,7 +227,7 @@ Captured on 26 November 2026. Converter and library examples use sample data.
 
 FFmpeg must be installed and available on your system PATH (not required for Docker — it's included in the image).
 yt-dlp and its EJS challenge-solver package are installed automatically via
-pip from requirements and are used for all supported sites except Spotify and Douyin.
+pip from requirements and are used for all supported sites except Spotify, Douyin and RedNote.
 The minimum yt-dlp release is 2026.11.23, which requires Python 3.11 or newer.
 The Docker image also installs Deno, yt-dlp's recommended
 JavaScript runtime, so YouTube signatures and challenges can be solved
@@ -406,6 +420,7 @@ MP4, AVI, MKV, MOV, WMV, FLV, WebM, M4V, MPEG, MPG, 3GP, OGV, TS, VOB
 ```
 media-converter/
 ├── app.py              # Flask application
+├── rednote.py          # Public RedNote post and share link resolver
 ├── cleanup.py          # File cleanup utility
 ├── requirements.txt    # Python dependencies
 ├── Dockerfile          # Docker image definition
@@ -425,6 +440,7 @@ media-converter/
     ├── instagram/       # Persistent Instagram downloads (not auto-cleaned)
     ├── tiktok/          # Persistent TikTok downloads (not auto-cleaned)
     ├── douyin/          # Douyin videos and extracted audio
+    ├── rednote/         # RedNote videos and extracted audio
     ├── twitter/         # Persistent X/Twitter downloads (not auto-cleaned)
     └── spotify/         # Persistent Spotify downloads (not auto-cleaned)
 ```

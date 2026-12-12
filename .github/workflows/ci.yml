@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements.txt -r douyin/requirements.txt
 
       - name: Byte-compile
-        run: python -m py_compile app.py cleanup.py douyin/server.py
+        run: python -m py_compile app.py cleanup.py rednote.py douyin/server.py
 
       - name: Unit tests
         run: python -m unittest discover -s tests -v
