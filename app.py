@@ -366,27 +366,54 @@ def _douyin_path(url: str) -> str | None:
     return "/video/" + match[1] if match else None
 
 
+class DouyinDownloadError(ValueError):
+    """A download failure with a message safe to show to the user."""
+
+
+class DouyinFeedRedirect(DouyinDownloadError):
+    pass
+
+
 def _fetch_douyin(path, destination, job):
+    try:
+        _read_douyin_video(path, destination, job)
+    except DouyinFeedRedirect:
+        if job["status"] == "aborted":
+            return
+        job["status_message"] = "Douyin opened its feed instead of the video. Trying again…"
+        _read_douyin_video(path, destination, job)
+
+
+def _read_douyin_video(path, destination, job):
     conn = HTTPConnection(DOUYIN_HOST, 8080, timeout=120)
     try:
         conn.request("GET", path)
         response = conn.getresponse()
+        if job["status"] == "aborted":
+            return
+        if response.status == 409:
+            raise DouyinFeedRedirect("Douyin kept opening its feed instead of this video. Please try again later.")
+        if response.status == 422:
+            raise DouyinDownloadError("Douyin didn't return a public video. Check the link or try again later.")
+        if response.status != 200:
+            raise DouyinDownloadError("Douyin couldn't open this video. Please try again later.")
         size = response.length
-        if response.status != 200 or response.headers.get_content_type() != "video/mp4" or not size:
-            raise ValueError("No public MP4")
+        if response.headers.get_content_type() != "video/mp4" or not size:
+            raise DouyinDownloadError("Douyin didn't return a playable video.")
         job["total_size"] = _human_size(size)
         with destination.open("xb") as output:
             while job["status"] != "aborted":
                 chunk = response.read(128 * 1024)
                 if not chunk:
                     if output.tell() != size:
-                        raise ValueError("Incomplete MP4")
+                        raise DouyinDownloadError("The Douyin download stopped before the video finished. Please try again.")
                     break
                 if not output.tell() and chunk[4:8] != b"ftyp":
-                    raise ValueError("Invalid MP4")
+                    raise DouyinDownloadError("Douyin didn't return a playable video.")
                 output.write(chunk)
                 job["downloaded_size"] = _human_size(output.tell())
-                job["percent"] = min(95, int(output.tell() * 95 / size))
+                job["percent"] = int(output.tell() * 100 / size)
+                job["status_message"] = ""
     finally:
         conn.close()
 
@@ -1368,6 +1395,8 @@ def youtube_download():
         "audio_format": audio_format,
         "created": time.time(),
     }
+    if is_douyin:
+        job["status_message"] = "Opening the Douyin video… This can take a minute."
     _youtube_jobs[job_id] = job
     _prune_jobs(_youtube_jobs)
 
@@ -1473,12 +1502,16 @@ def youtube_download():
                     _fetch_douyin(source_path, source_file, job)
                 except (OSError, HTTPException, ValueError) as exc:
                     if job["status"] != "aborted":
-                        job["error"] = "Douyin couldn't load this public video. Check the link or try again later."
+                        job["error"] = str(exc) if isinstance(exc, DouyinDownloadError) else (
+                            "The Douyin connection was interrupted. Please try again."
+                        )
                         job["status"] = "error"
-                        logger.warning("douyin_fetch_failed job_id=%s reason=%s", job_id, type(exc).__name__)
+                        logger.warning("douyin_fetch_failed job_id=%s reason=%s error=%s",
+                                       job_id, type(exc).__name__, job["error"])
                     return
                 if job["status"] == "aborted":
                     return
+                job["status_message"] = "Extracting audio…" if mode == "audio" else "Preparing your video…"
             logger.info(
                 "download_process_starting job_id=%s tool=%s output_folder=%s",
                 job_id,
@@ -1706,7 +1739,10 @@ def youtube_download():
     thread = threading.Thread(target=_run_download, daemon=True)
     thread.start()
 
-    return jsonify({"status": "started", "job_id": job_id})
+    started = {"status": "started", "job_id": job_id}
+    if is_douyin:
+        started["status_message"] = job["status_message"]
+    return jsonify(started)
 
 
 @app.route("/media/progress/<job_id>")
@@ -1727,7 +1763,10 @@ def youtube_progress(job_id):
         "total_size": job.get("total_size", ""),
     }
 
-    if job["status"] == "complete":
+    if job["status"] == "downloading" and job.get("status_message"):
+        resp["status_message"] = job["status_message"]
+        resp["elapsed_seconds"] = max(0, int(time.time() - job["created"]))
+    elif job["status"] == "complete":
         resp["download_id"] = job["output_name"]
         resp["download_root"] = "downloads"
         resp["download_path"] = f"{job['service']}/{job['output_name']}"

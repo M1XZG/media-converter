@@ -93,7 +93,7 @@ def player_sources(post_id):
                 # The player can be ready before all the page scripts have loaded.
                 response = page.goto(target, wait_until="commit", timeout=min(15000, remaining))
                 if not response or not response.ok:
-                    break
+                    return []
                 remaining = int((deadline - monotonic()) * 1000)
                 if remaining <= 0:
                     break
@@ -105,6 +105,9 @@ def player_sources(post_id):
                     urls = []
                 if urlsplit(page.url).path != "/jingxuan":
                     return urls if page.url.split("?", 1)[0] == target else []
+            # Only a confirmed feed redirect warrants a fresh attempt by the app.
+            if urlsplit(page.url).path == "/jingxuan":
+                abort(409)
             return []
         finally:
             browser.close()
