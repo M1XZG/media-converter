@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 from yt_dlp import YoutubeDL
 
@@ -64,6 +65,51 @@ class ImmediateThread:
 
 
 class DownloadServicesTest(unittest.TestCase):
+    @patch("app.threading.Thread")
+    def test_rednote_rejects_non_video_paths_before_starting_a_job(self, thread):
+        client = media_app.app.test_client()
+        for url in ("https://xhslink.com/", "https://xhslink.com.evil.test/o/abc",
+                    "https://www.rednote.com/user/profile/123", "https://xiaohongshu.com/explore/",
+                    "https://other.rednote.com/explore/1234567890abcdef12345678"):
+            with self.subTest(url=url):
+                self.assertEqual(client.post("/media/download", json={"url": url}).status_code, 400)
+        thread.assert_not_called()
+
+    @patch("app.DOUYIN_HOST", "")
+    @patch("app._ffmpeg_available", return_value=True)
+    @patch("app.threading.Thread", ImmediateThread)
+    @patch("app.rednote.resolve_video", return_value=None)
+    def test_unavailable_rednote_post_does_not_log_share_parameters(self, resolve, _ffmpeg):
+        client = media_app.app.test_client()
+        link = "http://xhslink.com/o/Example?xsec_token=not-for-logs"
+        with self.assertLogs("media_converter") as messages:
+            started = client.post("/media/download", json={"url": link}).get_json()
+        job = media_app._youtube_jobs.pop(started["job_id"])
+        resolve.assert_called_once_with(link.replace("http:", "https:"))
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["service"], "rednote")
+        self.assertIn("full RedNote share link", job["error"])
+        self.assertNotIn("not-for-logs", str(messages.output))
+
+    @patch("app.rednote.resolve_video")
+    @patch("app.HTTPSConnection")
+    def test_rednote_restarts_a_partial_transfer_with_a_fresh_media_link(self, connect, resolve):
+        resolve.side_effect = [urlsplit(f"https://sns-v11.rednotecdn.com/video?v={n}") for n in (1, 2)]
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.headers = Message()
+        response.headers["Content-Type"] = "video/mp4"
+        video = b"\x00\x00\x00\x18ftypmp42"
+        response.length = len(video)
+        response.read.side_effect = [video[:-1], b"", video, b""]
+        job = {"status": "downloading", "service_label": "RedNote", "service": "rednote"}
+        with TemporaryDirectory() as folder:
+            destination = Path(folder) / "test.part"
+            media_app._fetch_public_video("https://xhslink.com/o/Example", destination, job)
+            self.assertEqual(destination.read_bytes(), video)
+        self.assertEqual([c.args for c in connect.return_value.request.call_args_list],
+                         [("GET", "/video?v=1"), ("GET", "/video?v=2")])
+
     @patch("app.DOUYIN_HOST", "douyin")
     @patch("app._ffmpeg_available", return_value=True)
     @patch("app.threading.Thread")
@@ -319,7 +365,7 @@ class DownloadServicesTest(unittest.TestCase):
                 parser.feed(response.get_data(as_text=True))
                 self.assertEqual(
                     parser.sites,
-                    ["YouTube", "Instagram", "TikTok", "Douyin", "X/Twitter", "Reddit", "Facebook",
+                    ["YouTube", "Instagram", "TikTok", "Douyin", "RedNote", "X/Twitter", "Reddit", "Facebook",
                      "Twitch", "Vimeo", "Bluesky", "Dailymotion", "Pinterest", "Streamable", "Spotify"],
                 )
                 self.assertNotIn("PornHub", parser.sites)

@@ -16,7 +16,7 @@ import logging
 from collections import deque
 from datetime import datetime, timedelta
 from functools import wraps
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -31,6 +31,8 @@ from flask import (
 )
 from werkzeug.utils import secure_filename
 from apscheduler.schedulers.background import BackgroundScheduler
+
+import rednote
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -220,6 +222,13 @@ SUPPORTED_DOWNLOAD_SERVICES = {
         "folder": DOWNLOADS_FOLDER / "douyin",
         "domains": ("douyin.com", "iesdouyin.com"),
     },
+    "rednote": {
+        "label": "RedNote",
+        "icon": "rednote",
+        "logo_color": "FF2442",
+        "folder": DOWNLOADS_FOLDER / "rednote",
+        "domains": ("xhslink.com", "xiaohongshu.com", "rednote.com"),
+    },
     "twitter": {
         "label": "X/Twitter",
         "icon": "x",
@@ -366,22 +375,22 @@ def _douyin_path(url: str) -> str | None:
     return "/video/" + match[1] if match else None
 
 
-class DouyinDownloadError(ValueError):
+class PublicVideoError(ValueError):
     """A download failure with a message safe to show to the user."""
 
 
-class DouyinFeedRedirect(DouyinDownloadError):
+class DouyinFeedRedirect(PublicVideoError):
     pass
 
 
-class DouyinInterrupted(DouyinDownloadError):
+class TransferInterrupted(PublicVideoError):
     pass
 
 
-def _fetch_douyin(path, destination, job):
+def _fetch_public_video(path, destination, job):
     try:
-        _read_douyin_video(path, destination, job)
-    except (DouyinFeedRedirect, DouyinInterrupted) as exc:
+        _read_public_video(path, destination, job)
+    except (DouyinFeedRedirect, TransferInterrupted) as exc:
         if job["status"] == "aborted":
             return
         if isinstance(exc, DouyinFeedRedirect):
@@ -389,42 +398,53 @@ def _fetch_douyin(path, destination, job):
         else:
             destination.unlink(missing_ok=True)
             job.update(percent=0, downloaded_size="", total_size="",
-                       status_message="The Douyin transfer stopped. Restarting the download…")
-        logger.info("douyin_retry reason=%s", type(exc).__name__)
-        _read_douyin_video(path, destination, job)
+                       status_message=f"The {job['service_label']} transfer stopped. Restarting the download…")
+        logger.info("%s_retry reason=%s", job["service"], type(exc).__name__)
+        _read_public_video(path, destination, job)
 
 
-def _read_douyin_video(path, destination, job):
-    conn = HTTPConnection(DOUYIN_HOST, 8080, timeout=120)
+def _read_public_video(path, destination, job):
+    label = job["service_label"]
+    if job["service"] == "rednote":
+        media = rednote.resolve_video(path)
+        if job["status"] == "aborted":
+            return
+        if not media:
+            raise PublicVideoError("No public video found. Paste the full RedNote share link for a video post.")
+        conn = HTTPSConnection(media.hostname, timeout=45)
+        path = media.path + ("?" + media.query if media.query else "")
+    else:
+        conn = HTTPConnection(DOUYIN_HOST, 8080, timeout=120)
     try:
         conn.request("GET", path)
         response = conn.getresponse()
         if job["status"] == "aborted":
             return
-        if response.status == 409:
-            raise DouyinFeedRedirect("Douyin kept opening its feed instead of this video. Please try again later.")
-        if response.status == 422:
-            raise DouyinDownloadError("Douyin didn't return a public video. Check the link or try again later.")
-        if response.status == 503:
-            raise DouyinDownloadError("The Douyin player is busy. Please try again shortly.")
+        if job["service"] == "douyin":
+            if response.status == 409:
+                raise DouyinFeedRedirect("Douyin kept opening its feed instead of this video. Please try again later.")
+            if response.status == 422:
+                raise PublicVideoError("Douyin didn't return a public video. Check the link or try again later.")
+            if response.status == 503:
+                raise PublicVideoError("The Douyin player is busy. Please try again shortly.")
         if response.status != 200:
-            raise DouyinDownloadError("Douyin couldn't open this video. Please try again later.")
+            raise PublicVideoError(f"{label} couldn't open this video. Please try again later.")
         size = response.length
         if response.headers.get_content_type() != "video/mp4" or not size:
-            raise DouyinDownloadError("Douyin didn't return a playable video.")
+            raise PublicVideoError(f"{label} didn't return a playable video.")
         job["total_size"] = _human_size(size)
         with destination.open("xb") as output:
             while job["status"] != "aborted":
                 try:
                     chunk = response.read(32 * 1024)
                 except (ConnectionError, TimeoutError, HTTPException) as exc:
-                    raise DouyinInterrupted("The Douyin transfer was interrupted. Please try again.") from exc
+                    raise TransferInterrupted(f"The {label} transfer was interrupted. Please try again.") from exc
                 if not chunk:
                     if output.tell() != size:
-                        raise DouyinInterrupted("The Douyin download stopped before the video finished. Please try again.")
+                        raise TransferInterrupted(f"The {label} download stopped before the video finished. Please try again.")
                     break
                 if not output.tell() and chunk[4:8] != b"ftyp":
-                    raise DouyinDownloadError("Douyin didn't return a playable video.")
+                    raise PublicVideoError(f"{label} didn't return a playable video.")
                 output.write(chunk)
                 job["downloaded_size"] = _human_size(output.tell())
                 job["percent"] = int(output.tell() * 100 / size)
@@ -1360,9 +1380,15 @@ def youtube_download():
     service_info = SUPPORTED_DOWNLOAD_SERVICES[service]
     output_folder = service_info["folder"]
     is_spotify = service_info.get("audio_only", False)
-    is_douyin = service == "douyin"
+    direct_video = service in ("douyin", "rednote")
 
-    if is_douyin:
+    if service == "rednote":
+        source_path = rednote.post_url(url)
+        if not source_path:
+            return jsonify({"error": "Paste a RedNote video post or xhslink.com share link."}), 400
+        if not _ffmpeg_available():
+            return jsonify({"error": "RedNote requires FFmpeg on this server."}), 503
+    elif service == "douyin":
         if not DOUYIN_HOST or not _ffmpeg_available():
             return jsonify({"error": "Douyin is not enabled on this server."}), 503
         source_path = _douyin_path(url)
@@ -1410,12 +1436,12 @@ def youtube_download():
         "audio_format": audio_format,
         "created": time.time(),
     }
-    if is_douyin:
-        job["status_message"] = "Opening the Douyin video… This can take a minute."
+    if direct_video:
+        job["status_message"] = f"Opening the {service_info['label']} video… This can take a minute."
     _youtube_jobs[job_id] = job
     _prune_jobs(_youtube_jobs)
 
-    logged_url = source_path if is_douyin else _redact_url_for_log(url)
+    logged_url = source_path.partition("?")[0] if direct_video else _redact_url_for_log(url)
     logger.info(
         "download_started job_id=%s service=%s mode=%s quality=%s "
         "audio_format=%s url=%s",
@@ -1427,7 +1453,7 @@ def youtube_download():
         logged_url,
     )
 
-    if is_douyin:
+    if direct_video:
         source_file = output_folder / f"{job_id}.part"
         cmd = ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
                "-f", "mov", "-i", str(source_file)]
@@ -1509,20 +1535,20 @@ def youtube_download():
 
     def _run_download():
         """Execute the download tool and parse progress."""
-        tool = "ffmpeg" if is_douyin else "spotdl" if is_spotify else "yt-dlp"
+        tool = "ffmpeg" if direct_video else "spotdl" if is_spotify else "yt-dlp"
         output_tail: deque[str] = deque(maxlen=DOWNLOAD_LOG_TAIL_LINES)
         try:
-            if is_douyin:
+            if direct_video:
                 try:
-                    _fetch_douyin(source_path, source_file, job)
+                    _fetch_public_video(source_path, source_file, job)
                 except (OSError, HTTPException, ValueError) as exc:
                     if job["status"] != "aborted":
-                        job["error"] = str(exc) if isinstance(exc, DouyinDownloadError) else (
-                            "The Douyin connection was interrupted. Please try again."
+                        job["error"] = str(exc) if isinstance(exc, PublicVideoError) else (
+                            f"The {job['service_label']} connection was interrupted. Please try again."
                         )
                         job["status"] = "error"
-                        logger.warning("douyin_fetch_failed job_id=%s reason=%s error=%s",
-                                       job_id, type(exc).__name__, job["error"])
+                        logger.warning("%s_fetch_failed job_id=%s reason=%s error=%s",
+                                       service, job_id, type(exc).__name__, job["error"])
                     return
                 if job["status"] == "aborted":
                     return
@@ -1646,7 +1672,7 @@ def youtube_download():
                 return
 
             artifacts = sorted(
-                [p for p in output_folder.glob(f"{job_id}*") if p.is_file() and not (is_douyin and p == source_file)],
+                [p for p in output_folder.glob(f"{job_id}*") if p.is_file() and not (direct_video and p == source_file)],
                 key=lambda p: p.stat().st_mtime,
                 reverse=True,
             )
@@ -1746,7 +1772,7 @@ def youtube_download():
                 logged_url,
             )
         finally:
-            if is_douyin:
+            if direct_video:
                 source_file.unlink(missing_ok=True)
                 if job["status"] != "complete":
                     (output_folder / f"{job_id}.{download_ext}").unlink(missing_ok=True)
@@ -1755,7 +1781,7 @@ def youtube_download():
     thread.start()
 
     started = {"status": "started", "job_id": job_id}
-    if is_douyin:
+    if direct_video:
         started["status_message"] = job["status_message"]
     return jsonify(started)
 

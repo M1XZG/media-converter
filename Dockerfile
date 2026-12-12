@@ -46,7 +46,7 @@ COPY requirements.txt .
 RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
 
 # Copy application code
-COPY app.py cleanup.py ./
+COPY app.py cleanup.py rednote.py ./
 COPY templates/ templates/
 COPY static/ static/
 
