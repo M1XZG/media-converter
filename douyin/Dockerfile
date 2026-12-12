@@ -11,4 +11,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers HOME=/tmp PYTHONDONTWRITEBYTECODE=1
 COPY server.py .
 USER browser
-CMD ["gunicorn", "--bind=0.0.0.0:8080", "--workers=1", "--timeout=120", "server:app"]
+# Keep the worker heartbeat and health endpoint responsive during a long MP4 transfer.
+CMD ["gunicorn", "--bind=0.0.0.0:8080", "--workers=1", "--threads=3", "--timeout=120", "server:app"]

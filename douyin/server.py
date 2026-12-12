@@ -2,6 +2,7 @@
 
 import re
 from http.client import HTTPSConnection, HTTPException
+from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -9,6 +10,7 @@ from flask import Flask, Response, abort
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 app = Flask(__name__)
+browser_slot = Lock()
 CDNS = ("zjcdn.com", "douyinvod.com")
 PLAYER_DOMAINS = CDNS + (
     "douyin.com", "douyinstatic.com", "byteimg.com", "bytetos.com", "bytescm.com",
@@ -116,7 +118,7 @@ def player_sources(post_id):
 def video_response(sources):
     for url in sources:
         parts = urlsplit(url)
-        conn = HTTPSConnection(parts.hostname, timeout=15)
+        conn = HTTPSConnection(parts.hostname, timeout=45)
         try:
             conn.request("GET", parts.path + ("?" + parts.query if parts.query else ""))
             media = conn.getresponse()
@@ -131,8 +133,10 @@ def video_response(sources):
 
     def chunks():
         try:
-            while chunk := media.read(128 * 1024):
+            while chunk := media.read1(128 * 1024):
                 yield chunk
+        except (OSError, HTTPException) as exc:
+            app.logger.warning("Media transfer interrupted: %s", type(exc).__name__)
         finally:
             conn.close()
 
@@ -147,7 +151,14 @@ def health():
 @app.get("/<kind>/<value>")
 def download(kind, value):
     try:
-        return video_response(player_sources(video_id(kind, value)))
+        # One Chromium instance fits the container budget. Streaming doesn't need it.
+        if not browser_slot.acquire(timeout=10):
+            abort(503)
+        try:
+            sources = player_sources(video_id(kind, value))
+        finally:
+            browser_slot.release()
+        return video_response(sources)
     except (BrowserError, HTTPException, OSError, ValueError) as exc:
         # Do not expose temporary media URLs or browser diagnostics to the client.
         app.logger.warning("Public playback failed: %s", type(exc).__name__)
