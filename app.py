@@ -374,13 +374,23 @@ class DouyinFeedRedirect(DouyinDownloadError):
     pass
 
 
+class DouyinInterrupted(DouyinDownloadError):
+    pass
+
+
 def _fetch_douyin(path, destination, job):
     try:
         _read_douyin_video(path, destination, job)
-    except DouyinFeedRedirect:
+    except (DouyinFeedRedirect, DouyinInterrupted) as exc:
         if job["status"] == "aborted":
             return
-        job["status_message"] = "Douyin opened its feed instead of the video. Trying again…"
+        if isinstance(exc, DouyinFeedRedirect):
+            job["status_message"] = "Douyin opened its feed instead of the video. Trying again…"
+        else:
+            destination.unlink(missing_ok=True)
+            job.update(percent=0, downloaded_size="", total_size="",
+                       status_message="The Douyin transfer stopped. Restarting the download…")
+        logger.info("douyin_retry reason=%s", type(exc).__name__)
         _read_douyin_video(path, destination, job)
 
 
@@ -395,6 +405,8 @@ def _read_douyin_video(path, destination, job):
             raise DouyinFeedRedirect("Douyin kept opening its feed instead of this video. Please try again later.")
         if response.status == 422:
             raise DouyinDownloadError("Douyin didn't return a public video. Check the link or try again later.")
+        if response.status == 503:
+            raise DouyinDownloadError("The Douyin player is busy. Please try again shortly.")
         if response.status != 200:
             raise DouyinDownloadError("Douyin couldn't open this video. Please try again later.")
         size = response.length
@@ -403,10 +415,13 @@ def _read_douyin_video(path, destination, job):
         job["total_size"] = _human_size(size)
         with destination.open("xb") as output:
             while job["status"] != "aborted":
-                chunk = response.read(128 * 1024)
+                try:
+                    chunk = response.read(32 * 1024)
+                except (ConnectionError, TimeoutError, HTTPException) as exc:
+                    raise DouyinInterrupted("The Douyin transfer was interrupted. Please try again.") from exc
                 if not chunk:
                     if output.tell() != size:
-                        raise DouyinDownloadError("The Douyin download stopped before the video finished. Please try again.")
+                        raise DouyinInterrupted("The Douyin download stopped before the video finished. Please try again.")
                     break
                 if not output.tell() and chunk[4:8] != b"ftyp":
                     raise DouyinDownloadError("Douyin didn't return a playable video.")

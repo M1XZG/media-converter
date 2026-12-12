@@ -142,13 +142,17 @@ class DownloadServicesTest(unittest.TestCase):
                     self.assertEqual(job["status"], "complete")
                     self.assertEqual(job["service"], "douyin")
                     self.assertTrue(job["output_name"].endswith("." + ext))
-            response.read.side_effect = [data[:-1], b""]
+            response.read.side_effect = [data[:-1], b"", data, b""]
+            result = client.post("/media/download", json={"url": cases[0][0]})
+            job = media_app._youtube_jobs.pop(result.get_json()["job_id"])
+            self.assertEqual(job["status"], "complete")
+            response.read.side_effect = [data[:-1], b"", data[:-1], b""]
             result = client.post("/media/download", json={"url": cases[0][0]})
             job = media_app._youtube_jobs.pop(result.get_json()["job_id"])
             self.assertEqual(job["status"], "error")
             self.assertIn("stopped before", job["error"])
-            self.assertEqual(popen.call_count, 3)
-            self.assertEqual(http.call_count, 4)
+            self.assertEqual(popen.call_count, 4)
+            self.assertEqual(http.call_count, 7)
             self.assertFalse(list(Path(folder).glob("*.part")))
 
     @patch("app.DOUYIN_HOST", "")
