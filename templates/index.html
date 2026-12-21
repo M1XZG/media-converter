@@ -851,6 +851,13 @@
             margin-bottom: 0.35rem;
         }
 
+        .result-success .result-filename {
+            font-size: 0.9rem;
+            font-weight: 600;
+            overflow-wrap: anywhere;
+            margin-bottom: 0.25rem;
+        }
+
         .result-success .result-size {
             font-size: 0.825rem;
             color: var(--text-muted);
@@ -2482,6 +2489,7 @@
                 <div class="result-success">
                     <div class="result-icon">✅</div>
                     <div class="result-message">${escapeHtml(serviceLabel)} Download Complete!</div>
+                    ${data.download_name ? `<div class="result-filename">${escapeHtml(data.download_name)}</div>` : ''}
                     <div class="result-size">Output file size: ${escapeHtml(data.output_size || 'Unknown')}</div>
                     ${downloadLink}
                 </div>

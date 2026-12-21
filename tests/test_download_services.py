@@ -1,10 +1,11 @@
+import json
 import unittest
 from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from yt_dlp import YoutubeDL
 
@@ -351,6 +352,71 @@ class DownloadServicesTest(unittest.TestCase):
                         )
                     finally:
                         media_app._youtube_jobs.pop(job_id, None)
+
+    def test_audio_tag_rules_name_songs_from_music_data_or_titles(self):
+        import yt_dlp
+
+        opts = yt_dlp.parse_options(media_app.YTDLP_AUDIO_TAG_ARGS).ydl_opts
+        cases = (
+            ({"title": "Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)",
+              "uploader": "Rick Astley"}, "Rick Astley", "Never Gonna Give You Up"),
+            ({"title": "Song - Remastered 2011", "track": "Song - Remastered 2011",
+              "artist": "Band", "uploader": "Band - Topic"}, "Band", "Song - Remastered 2011"),
+            ({"title": "Rainy Day Beats [Lyric Video]", "uploader": "Chill Corner - Topic"},
+             "Chill Corner", "Rainy Day Beats"),
+        )
+        with YoutubeDL({**opts, "quiet": True}) as ydl:
+            for info, artist, title in cases:
+                with self.subTest(title=info["title"]):
+                    result, _ = ydl.pre_process({"id": "x", "extractor": "test", **info})
+                    self.assertEqual((result["meta_artist"], result["meta_title"]), (artist, title))
+
+    @patch("app._ytdlp_available", return_value=True)
+    @patch("app.threading.Thread", ImmediateThread)
+    @patch("app.subprocess.Popen")
+    def test_downloads_are_served_under_their_title(self, popen, _available):
+        client = media_app.app.test_client()
+        cases = (
+            ("audio", "mp3", {"meta_artist": "Rick Astley", "meta_title": "Never Gonna Give You Up",
+                              "title": "ignored"}, "Rick Astley - Never Gonna Give You Up.mp3"),
+            ("video", "mp4", {"title": 'AC/DC: "Live" <1991>'}, "AC_DC_ _Live_ _1991.mp4"),
+            ("audio", "mp3", {"meta_artist": "宇多田ヒカル", "meta_title": "First Love"},
+             "宇多田ヒカル - First Love.mp3"),
+            ("audio", "mp3", {}, None),
+        )
+        with TemporaryDirectory() as folder, patch.dict(
+            media_app.SUPPORTED_DOWNLOAD_SERVICES["youtube"], folder=Path(folder)
+        ):
+            for mode, ext, printed, expected in cases:
+                def run(cmd, **kwargs):
+                    Path(cmd[cmd.index("-o") + 1].replace("%(ext)s", ext)).write_bytes(b"media")
+                    if printed:
+                        name_file = Path(cmd[cmd.index("--print-to-file") + 2])
+                        name_file.write_text(json.dumps(printed) + "\n", encoding="utf-8")
+                    return MagicMock(stdout=[], returncode=0)
+
+                popen.side_effect = run
+                with self.subTest(mode=mode, expected=expected), self.assertLogs("media_converter"):
+                    job_id = client.post("/media/download", json={
+                        "url": "https://music.youtube.com/watch?v=example", "mode": mode,
+                    }).get_json()["job_id"]
+                    self.addCleanup(media_app._youtube_jobs.pop, job_id, None)
+                    self.assertEqual("--embed-metadata" in popen.call_args.args[0], mode == "audio")
+                    expected = expected or f"{job_id}.{ext}"
+                    progress = client.get(f"/media/progress/{job_id}").get_json()
+                    self.assertEqual(progress["download_name"], expected)
+                    response = client.get(f"/media/file/{job_id}")
+                    disposition = response.headers["Content-Disposition"]
+                    self.assertTrue(expected in disposition or quote(expected) in disposition, disposition)
+                    response.close()
+                    self.assertEqual([p.name for p in Path(folder).iterdir()], [f"{job_id}.{ext}"])
+                    Path(folder, f"{job_id}.{ext}").unlink()
+
+    def test_download_names_are_safe_filenames(self):
+        self.assertEqual(media_app._safe_download_name(" ..CON. ", ".mp3"), "_CON.mp3")
+        self.assertIsNone(media_app._safe_download_name(" ?. ", ".mp3"))
+        self.assertEqual(len(media_app._safe_download_name("a" * 300, ".mp3")), 154)
+        self.assertEqual(media_app._song_label("Rick Astley", "Rick Astley - Live"), "Rick Astley - Live")
 
     @patch("app.DOUYIN_HOST", "douyin")
     @patch("app._detect_gpu_encoder", return_value={})
