@@ -193,6 +193,25 @@ YOUTUBE_QUALITY_OPTIONS = {
 # usually Opus), so FLAC would just be a much larger copy of the same sound.
 YOUTUBE_AUDIO_FORMATS = {"mp3", "aac"}
 
+# Song tags for yt-dlp audio downloads. Real music data (YouTube Music, SoundCloud)
+# wins; otherwise "Artist - Song (Official Video)" titles are split, and the
+# uploader stands in for a missing artist. FFmpegMetadata writes meta_* fields.
+_TITLE_EXTRAS_RE = (
+    r"(?i)^(?P<meta_title>.+?)(?:\s*[\(\[](?:official|lyrics?|audio|music video|video|"
+    r"visuali[sz]er|hd|hq|4k)[^\)\]]*[\)\]])*\s*$"
+)
+YTDLP_AUDIO_TAG_ARGS = [
+    "--parse-metadata", "title:^(?P<meta_split_artist>.+?) - (?P<meta_split_title>.+)$",
+    "--parse-metadata", "%(track,meta_split_title,title)s:%(meta_title)s",
+    "--parse-metadata", f"meta_title:{_TITLE_EXTRAS_RE}",
+    "--parse-metadata", "%(artist,meta_split_artist,uploader)s:%(meta_artist)s",
+    "--parse-metadata", "meta_artist:^(?P<meta_artist>.+?)(?: - Topic)?$",
+    "--embed-metadata",
+    "--embed-thumbnail",
+    "--convert-thumbnails", "jpg",
+]
+DOWNLOAD_NAME_MAX_CHARS = 150
+
 SUPPORTED_DOWNLOAD_SERVICES = {
     "youtube": {
         "label": "YouTube",
@@ -621,6 +640,52 @@ def _probe_file(filepath: Path) -> dict:
     except Exception:
         pass
     return {}
+
+
+def _clean_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    return "" if value == "NA" else value
+
+
+def _song_label(artist, title) -> str:
+    """Return "Artist - Title", or just the title when the artist adds nothing."""
+    artist, title = _clean_text(artist), _clean_text(title)
+    if artist and title and not title.lower().startswith(artist.lower()):
+        return f"{artist} - {title}"
+    return title
+
+
+def _safe_download_name(name: str, ext: str) -> str | None:
+    """Make a readable title safe to use as a browser download filename."""
+    name = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "_", name or "")
+    name = re.sub(r"\s+", " ", name).strip(" ._")[:DOWNLOAD_NAME_MAX_CHARS].rstrip(" ._")
+    if not name:
+        return None
+    if name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                                      *(f"LPT{i}" for i in range(1, 10))}:
+        name = f"_{name}"
+    return f"{name}{ext}"
+
+
+def _read_name_file(path: Path, mode: str) -> str:
+    """Build a display name from the JSON yt-dlp printed after the download."""
+    try:
+        info = json.loads(path.read_text(encoding="utf-8").strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError):
+        return ""
+    if not isinstance(info, dict):
+        return ""
+    if mode == "audio":
+        return _song_label(info.get("meta_artist"), info.get("meta_title") or info.get("title"))
+    return _clean_text(info.get("title"))
+
+
+def _tagged_song_label(filepath: Path) -> str:
+    """Read the artist and title tags that spotdl embeds."""
+    tags = {k.lower(): v for k, v in (_probe_file(filepath).get("format", {}).get("tags") or {}).items()}
+    return _song_label(tags.get("artist"), tags.get("title"))
 
 
 def _human_size(size_bytes: int) -> str:
@@ -1486,6 +1551,7 @@ def youtube_download():
         ]
     else:
         output_template = str(output_folder / f"{job_id}.%(ext)s")
+        name_file = output_folder / f"{job_id}.name.json"
         cmd = [
             "yt-dlp",
             "--no-playlist",
@@ -1496,6 +1562,10 @@ def youtube_download():
             "deno",
             "-o",
             output_template,
+            # Only the display name; files on disk keep the job id.
+            "--print-to-file",
+            "after_move:%(.{meta_artist,meta_title,title})j",
+            str(name_file),
         ]
 
         if mode == "video":
@@ -1524,6 +1594,7 @@ def youtube_download():
                 audio_format,
                 "--audio-quality",
                 "0",
+                *YTDLP_AUDIO_TAG_ARGS,
             ])
 
         cmd.append(url)
@@ -1671,6 +1742,11 @@ def youtube_download():
                 )
                 return
 
+            display_name = ""
+            if not direct_video and not is_spotify:
+                display_name = _read_name_file(name_file, mode)
+                name_file.unlink(missing_ok=True)
+
             artifacts = sorted(
                 [p for p in output_folder.glob(f"{job_id}*") if p.is_file() and not (direct_video and p == source_file)],
                 key=lambda p: p.stat().st_mtime,
@@ -1718,9 +1794,13 @@ def youtube_download():
                 except OSError:
                     pass
 
+            if is_spotify:
+                display_name = _tagged_song_label(output_path)
+
             job["status"] = "complete"
             job["percent"] = 100
             job["output_name"] = output_path.name
+            job["download_name"] = _safe_download_name(display_name, output_path.suffix) or output_path.name
             job["output_size"] = _human_size(output_path.stat().st_size)
             job["downloaded_size"] = job["output_size"]
             job["total_size"] = job["output_size"]
@@ -1772,6 +1852,8 @@ def youtube_download():
                 logged_url,
             )
         finally:
+            if not direct_video and not is_spotify:
+                name_file.unlink(missing_ok=True)
             if direct_video:
                 source_file.unlink(missing_ok=True)
                 if job["status"] != "complete":
@@ -1813,6 +1895,7 @@ def youtube_progress(job_id):
         resp["download_path"] = f"{job['service']}/{job['output_name']}"
         resp["download_url"] = f"/media/file/{job_id}"
         resp["output_size"] = job["output_size"]
+        resp["download_name"] = job.get("download_name") or job["output_name"]
         resp["service"] = job["service"]
         resp["service_label"] = job["service_label"]
     elif job["status"] == "error":
@@ -1848,7 +1931,8 @@ def media_download_file(job_id):
     if not filepath.exists() or not filepath.is_file():
         abort(404)
 
-    return send_file(str(filepath), as_attachment=True, download_name=output_name)
+    return send_file(str(filepath), as_attachment=True,
+                     download_name=job.get("download_name") or output_name)
 
 
 @app.route("/media/abort/<job_id>", methods=["POST"])

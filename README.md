@@ -150,9 +150,17 @@ Paste a link to a single public post or recording, not a profile or home page.
 Choose **Video** to save an MP4 or **Audio** to extract MP3 or AAC. Spotify
 supports audio only. Only download media you own or have permission to save.
 
+Downloads are named after what you saved rather than a random ID. Audio files
+also get artist and title tags plus the thumbnail as cover art, so music apps
+show the song. YouTube Music links (`music.youtube.com`) give the cleanest song,
+artist and album details. For ordinary videos the app splits titles such as
+"Artist - Song (Official Video)" into artist and song, and falls back to the
+channel name when there's no artist. Video files take the post's title.
+Douyin and RedNote downloads keep their job ID.
+
 | Site | Accepted domains and common share links | What to paste |
 |---|---|---|
-| YouTube | `youtube.com`, `youtu.be` | Video or Short |
+| YouTube | `youtube.com`, `music.youtube.com`, `youtu.be` | Video, Short or YouTube Music track |
 | Instagram | `instagram.com` | Reel or video post |
 | TikTok | `tiktok.com`, `vt.tiktok.com`, `vm.tiktok.com` | Video or share link |
 | [Douyin](#douyin) | `www.douyin.com`, `v.douyin.com`, `www.iesdouyin.com` | Public video or share link with the browser helper enabled |
